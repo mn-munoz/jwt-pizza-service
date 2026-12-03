@@ -106,14 +106,22 @@ orderRouter.post(
 
     const start = Date.now();
     const factoryReq = { diner: { id: req.user.id, name: req.user.name, email: req.user.email }, order };
-    const r = await fetch(`${config.factory.url}/api/order`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', authorization: `Bearer ${config.factory.apiKey}` },
-      body: JSON.stringify(factoryReq),
-    });
-    const j = await r.json();
-    logger.factoryLogger({ statusCode: r.status, reqBody: factoryReq, resBody: j });
+    let r;
+    let j;
+    try {
+      r = await fetch(`${config.factory.url}/api/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${config.factory.apiKey}` },
+        body: JSON.stringify(factoryReq),
+      });
+      j = await r.json();
+    } catch (err) {
+      // The factory could not be reached or sent back something that is not JSON: log it before failing.
+      logger.factoryLogger({ statusCode: r?.status, reqBody: factoryReq, error: err.message, cause: err.cause?.message, latencyMs: Date.now() - start });
+      throw err;
+    }
     const latency = Date.now() - start;
+    logger.factoryLogger({ statusCode: r.status, reqBody: factoryReq, resBody: j, latencyMs: latency });
 
     if (r.ok) {
       metrics.pizzaPurchase(true, latency, price, pizzaCount);

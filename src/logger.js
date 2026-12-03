@@ -5,6 +5,9 @@ const config = require('./config');
 // Remembers which request is being served, so DB/factory/error logs can include the user.
 const requestContext = new AsyncLocalStorage();
 
+// Factory calls slower than this are logged as warnings.
+const SLOW_FACTORY_MS = 3000;
+
 // pizza-logger provides log(), statusToLogLevel(), nowString() and sendLogToGrafana().
 // The methods below add the user to every log and hide more confidential fields.
 class Logger extends PizzaLogger {
@@ -34,7 +37,11 @@ class Logger extends PizzaLogger {
   }
 
   factoryLogger(factoryData) {
-    const level = this.statusToLogLevel(factoryData.statusCode);
+    let level = factoryData.error ? 'error' : this.statusToLogLevel(factoryData.statusCode);
+    // A factory call that succeeds but is slow is still a problem worth seeing.
+    if (level === 'info' && factoryData.latencyMs > SLOW_FACTORY_MS) {
+      level = 'warn';
+    }
     this.log(level, 'factory', { ...factoryData, user: this.currentUser() });
   }
 

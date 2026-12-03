@@ -63,6 +63,14 @@ test('create an order when the factory fails', async () => {
   expect(orderRes.body).toEqual({ message: 'Failed to fulfill order at factory', followLinkToEndChaos: 'http://factory/report' });
 });
 
+test('create an order when the factory cannot be reached', async () => {
+  jest.spyOn(global, 'fetch').mockRejectedValue(new Error('fetch failed'));
+
+  const orderRes = await request(app).post('/api/order').set('Authorization', `Bearer ${dinerAuthToken}`).send(newOrder());
+  expect(orderRes.status).toBe(500);
+  expect(orderRes.body.message).toBe('fetch failed');
+});
+
 test('create an order without logging in', async () => {
   const orderRes = await request(app).post('/api/order').send(newOrder());
   expect(orderRes.status).toBe(401);
