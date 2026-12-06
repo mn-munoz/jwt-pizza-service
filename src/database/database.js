@@ -57,11 +57,17 @@ class DB {
   }
 
   async getUser(email, password) {
+    // Never look a user up for login without a real password to check. A missing or
+    // empty password must fail, otherwise anyone could log in as any account (including admin).
+    if (typeof email !== 'string' || !email || typeof password !== 'string' || !password) {
+      throw new StatusCodeError('unknown user', 404);
+    }
+
     const connection = await this.getConnection();
     try {
       const userResult = await this.query(connection, `SELECT * FROM user WHERE email=?`, [email]);
       const user = userResult[0];
-      if (!user || (password && !(await bcrypt.compare(password, user.password)))) {
+      if (!user || !user.password || !(await bcrypt.compare(password, user.password))) {
         throw new StatusCodeError('unknown user', 404);
       }
 
@@ -128,7 +134,7 @@ class DB {
     page = Math.max(parseInt(page) || 0, 0);
     limit = Math.max(parseInt(limit) || 10, 1);
     const offset = page * limit;
-    nameFilter = nameFilter.replace(/\*/g, '%');
+    nameFilter = (typeof nameFilter === 'string' ? nameFilter : '*').replace(/\*/g, '%');
 
     try {
       let users = await this.query(connection, `SELECT id, name, email FROM user WHERE name LIKE ? ORDER BY id LIMIT ${limit + 1} OFFSET ${offset}`, [nameFilter]);
@@ -276,8 +282,11 @@ class DB {
   async getFranchises(authUser, page = 0, limit = 10, nameFilter = '*') {
     const connection = await this.getConnection();
 
+    // page and limit come straight from the query string and are put into the SQL text, so force them to integers.
+    page = Math.max(parseInt(page) || 0, 0);
+    limit = Math.min(Math.max(parseInt(limit) || 10, 1), 100);
     const offset = page * limit;
-    nameFilter = nameFilter.replace(/\*/g, '%');
+    nameFilter = (typeof nameFilter === 'string' ? nameFilter : '*').replace(/\*/g, '%');
 
     try {
       let franchises = await this.query(connection, `SELECT id, name FROM franchise WHERE name LIKE ? LIMIT ${limit + 1} OFFSET ${offset}`, [nameFilter]);

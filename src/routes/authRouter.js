@@ -62,7 +62,7 @@ authRouter.post(
   '/',
   asyncHandler(async (req, res) => {
     const { name, email, password } = req.body;
-    if (!name || !email || !password) {
+    if (typeof name !== 'string' || !name || typeof email !== 'string' || !email || typeof password !== 'string' || !password) {
       return res.status(400).json({ message: 'name, email, and password are required' });
     }
     const user = await DB.addUser({ name, email, password, roles: [{ role: Role.Diner }] });
@@ -77,6 +77,10 @@ authRouter.put(
   '/',
   asyncHandler(async (req, res) => {
     const { email, password } = req.body;
+    if (typeof email !== 'string' || !email || typeof password !== 'string' || !password) {
+      metrics.authAttempt(false);
+      return res.status(400).json({ message: 'email and password are required' });
+    }
     let user;
     try {
       user = await DB.getUser(email, password);
