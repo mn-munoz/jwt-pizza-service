@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const jwt = require('jsonwebtoken');
 const config = require('../config.js');
@@ -6,6 +7,9 @@ const { DB, Role } = require('../database/database.js');
 const metrics = require('../metrics.js');
 
 const authRouter = express.Router();
+
+// How long a login stays valid. A stolen token stops working after this, even if the user never logs out.
+const authTokenTtlSeconds = config.authTokenTtlSeconds ?? 60 * 60;
 
 authRouter.docs = [
   {
@@ -107,8 +111,10 @@ authRouter.delete(
 );
 
 async function setAuth(user) {
-  const token = jwt.sign(user, config.jwtSecret);
-  await DB.loginUser(user.id, token);
+  // jwtid makes every login a distinct session, so two logins in the same second
+  // (or on two devices) never share a token that one logout or revocation would affect.
+  const token = jwt.sign(user, config.jwtSecret, { expiresIn: authTokenTtlSeconds, jwtid: crypto.randomUUID() });
+  await DB.loginUser(user.id, token, authTokenTtlSeconds);
   return token;
 }
 

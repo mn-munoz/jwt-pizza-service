@@ -33,3 +33,68 @@ test('get menu as registered user', async () => {
   expect(menuRes.status).toBe(200);
   expect(menuRes.body).toEqual(expect.arrayContaining([expect.objectContaining(menuItem)]));
 });
+
+describe('session expiry and revocation', () => {
+  const jwt = require('jsonwebtoken');
+  const { DB } = require('../database/database.js');
+
+  async function registerUser() {
+    const user = { name: 'session tester', email: randomName() + '@test.com', password: 'original' };
+    const res = await request(app).post('/api/auth').send(user);
+    return { ...user, id: res.body.user.id, token: res.body.token };
+  }
+
+  function me(token) {
+    return request(app).get('/api/user/me').set('Authorization', `Bearer ${token}`);
+  }
+
+  test('token carries a one hour expiry and a unique id', async () => {
+    const user = await registerUser();
+    const claims = jwt.decode(user.token);
+    expect(claims.exp - claims.iat).toBe(60 * 60);
+    expect(claims.jti).toBeTruthy();
+
+    const loginRes = await request(app).put('/api/auth').send({ email: user.email, password: user.password });
+    expect(loginRes.body.token).not.toBe(user.token);
+  });
+
+  test('expired session is rejected', async () => {
+    const user = await registerUser();
+    expect((await me(user.token)).status).toBe(200);
+
+    const connection = await DB.getConnection();
+    try {
+      await DB.query(connection, `UPDATE auth SET expiresAt = DATE_SUB(NOW(), INTERVAL 1 SECOND) WHERE userId=?`, [user.id]);
+    } finally {
+      connection.end();
+    }
+
+    expect((await me(user.token)).status).toBe(401);
+  });
+
+  test('password change revokes every existing session', async () => {
+    const user = await registerUser();
+    const loginRes = await request(app).put('/api/auth').send({ email: user.email, password: user.password });
+    const otherDeviceToken = loginRes.body.token;
+
+    const updateRes = await request(app)
+      .put(`/api/user/${user.id}`)
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ password: 'changed' });
+    expect(updateRes.status).toBe(200);
+
+    expect((await me(user.token)).status).toBe(401);
+    expect((await me(otherDeviceToken)).status).toBe(401);
+    expect((await me(updateRes.body.token)).status).toBe(200);
+  });
+
+  test('changing only the name keeps existing sessions', async () => {
+    const user = await registerUser();
+    const updateRes = await request(app)
+      .put(`/api/user/${user.id}`)
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ name: 'renamed' });
+    expect(updateRes.status).toBe(200);
+    expect((await me(user.token)).status).toBe(200);
+  });
+});

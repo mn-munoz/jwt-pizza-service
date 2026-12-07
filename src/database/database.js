@@ -103,6 +103,10 @@ class DB {
       if (fields.length > 0) {
         await this.query(connection, `UPDATE user SET ${fields.join(', ')} WHERE id=?`, [...params, userId]);
       }
+      if (password) {
+        // A password change ends every existing session, including any held by someone who stole a token.
+        await this.query(connection, `DELETE FROM auth WHERE userId=?`, [userId]);
+      }
     } finally {
       connection.end();
     }
@@ -175,11 +179,18 @@ class DB {
     }
   }
 
-  async loginUser(userId, token) {
+  async loginUser(userId, token, ttlSeconds) {
     token = this.getTokenSignature(token);
     const connection = await this.getConnection();
     try {
-      await this.query(connection, `INSERT INTO auth (token, userId) VALUES (?, ?) ON DUPLICATE KEY UPDATE token=token`, [token, userId]);
+      // Clear out sessions that have already expired so the table does not grow forever.
+      await this.query(connection, `DELETE FROM auth WHERE expiresAt IS NULL OR expiresAt <= NOW()`);
+      await this.query(
+        connection,
+        `INSERT INTO auth (token, userId, expiresAt) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ? SECOND))
+         ON DUPLICATE KEY UPDATE expiresAt=DATE_ADD(NOW(), INTERVAL ? SECOND)`,
+        [token, userId, ttlSeconds, ttlSeconds]
+      );
     } finally {
       connection.end();
     }
@@ -189,7 +200,8 @@ class DB {
     token = this.getTokenSignature(token);
     const connection = await this.getConnection();
     try {
-      const authResult = await this.query(connection, `SELECT userId FROM auth WHERE token=?`, [token]);
+      // A session with no expiry (created before expiry existed) or a past expiry is not valid.
+      const authResult = await this.query(connection, `SELECT userId FROM auth WHERE token=? AND expiresAt > NOW()`, [token]);
       return authResult.length > 0;
     } finally {
       connection.end();
@@ -439,6 +451,7 @@ class DB {
         for (const statement of dbModel.tableCreateStatements) {
           await connection.query(statement);
         }
+        await this.addAuthExpiryColumn(connection);
 
         if (!dbExists) {
           const defaultAdmin = { name: '常用名字', email: 'a@jwt.com', password: 'admin', roles: [{ role: Role.Admin }] };
@@ -449,6 +462,19 @@ class DB {
       }
     } catch (err) {
       console.error(JSON.stringify({ message: 'Error initializing database', exception: err.message, connection: config.db.connection }));
+    }
+  }
+
+  // CREATE TABLE IF NOT EXISTS leaves an older auth table untouched, so add the expiry column to it here.
+  // Sessions already in the table get a NULL expiry, which isLoggedIn treats as expired: those
+  // never-expiring tokens stop working and their users log in again.
+  async addAuthExpiryColumn(connection) {
+    const [columns] = await connection.execute(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'auth' AND COLUMN_NAME = 'expiresAt'`,
+      [config.db.connection.database]
+    );
+    if (columns.length === 0) {
+      await connection.query(`ALTER TABLE auth ADD COLUMN expiresAt DATETIME NULL, ADD INDEX (userId)`);
     }
   }
 
