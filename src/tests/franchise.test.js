@@ -40,6 +40,20 @@ test('close a franchise', async () => {
   expect(listRes.body.franchises).toEqual([]);
 });
 
+test('only an admin can close a franchise', async () => {
+  const franchise = await createFranchise();
+
+  const anonymousRes = await request(app).delete(`/api/franchise/${franchise.id}`);
+  expect(anonymousRes.status).toBe(401);
+
+  const franchiseeRes = await request(app).delete(`/api/franchise/${franchise.id}`).set('Authorization', `Bearer ${franchiseeAuthToken}`);
+  expect(franchiseeRes.status).toBe(403);
+
+  // The franchise is still there
+  const listRes = await request(app).get(`/api/franchise?name=${franchise.name}`);
+  expect(listRes.body.franchises).toEqual([expect.objectContaining({ id: franchise.id, name: franchise.name })]);
+});
+
 test('only an admin can open a franchise', async () => {
   const franchise = { name: randomName(), admins: [{ email: franchisee.email }] };
   const createRes = await request(app).post('/api/franchise').set('Authorization', `Bearer ${franchiseeAuthToken}`).send(franchise);
