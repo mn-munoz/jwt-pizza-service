@@ -112,6 +112,11 @@ userRouter.put(
     }
 
     const updatedUser = await DB.updateUser(userId, name, email, password);
+    // Only hand out a new token when users edit themselves. An admin editing someone else
+    // must not get a working session as that user.
+    if (user.id !== userId) {
+      return res.json({ user: updatedUser });
+    }
     const auth = await setAuth(updatedUser);
     res.json({ user: updatedUser, token: auth });
   }),

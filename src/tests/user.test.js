@@ -150,6 +150,8 @@ test('admin updates other user', async () => {
     .send(updates);
   expect(updateRes.status).toBe(200);
   expect(updateRes.body.user).toMatchObject({ id: diner.id, name: updates.name, email: updates.email });
+  // The admin must not receive a session token for the user they edited.
+  expect(updateRes.body.token).toBeUndefined();
 });
 
 test('delete user unauthorized', async () => {
