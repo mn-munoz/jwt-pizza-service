@@ -194,6 +194,47 @@ test('admin deletes other user', async () => {
   expect(loginRes.status).toBe(404);
 });
 
+describe('one account per email', () => {
+  test('registering with an email that is already used is rejected', async () => {
+    const [diner] = await registerDiner();
+    const registerRes = await request(app).post('/api/auth').send({ name: 'copycat', email: diner.email, password: 'x' });
+    expect(registerRes.status).toBe(409);
+    expect(registerRes.body).toEqual({ message: 'email already in use' });
+
+    // The original account still logs in with its own password.
+    const loginRes = await request(app).put('/api/auth').send({ email: diner.email, password: diner.password });
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.body.user.id).toBe(diner.id);
+  });
+
+  test('the same email in different letter case counts as taken', async () => {
+    const [diner] = await registerDiner();
+    const registerRes = await request(app).post('/api/auth').send({ name: 'copycat', email: diner.email.toUpperCase(), password: 'x' });
+    expect(registerRes.status).toBe(409);
+  });
+
+  test("updating to someone else's email is rejected", async () => {
+    const [victim] = await registerDiner();
+    const [diner, dinerToken] = await registerDiner();
+    const updateRes = await request(app)
+      .put(`/api/user/${diner.id}`)
+      .set('Authorization', 'Bearer ' + dinerToken)
+      .send({ email: victim.email });
+    expect(updateRes.status).toBe(409);
+    expect(updateRes.body).toEqual({ message: 'email already in use' });
+  });
+
+  test('saving your own email again is allowed', async () => {
+    const [diner, dinerToken] = await registerDiner();
+    const updateRes = await request(app)
+      .put(`/api/user/${diner.id}`)
+      .set('Authorization', 'Bearer ' + dinerToken)
+      .send({ name: 'same email', email: diner.email });
+    expect(updateRes.status).toBe(200);
+    expect(updateRes.body.user).toMatchObject({ id: diner.id, name: 'same email', email: diner.email });
+  });
+});
+
 async function registerDiner() {
   const diner = { name: 'pizza diner', email: randomName() + '@test.com', password: 'a' };
   const registerRes = await request(app).post('/api/auth').send(diner);

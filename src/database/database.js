@@ -33,27 +33,34 @@ class DB {
   async addUser(user) {
     const connection = await this.getConnection();
     try {
-      const hashedPassword = await bcrypt.hash(user.password, 10);
-
-      const userResult = await this.query(connection, `INSERT INTO user (name, email, password) VALUES (?, ?, ?)`, [user.name, user.email, hashedPassword]);
-      const userId = userResult.insertId;
-      for (const role of user.roles) {
-        switch (role.role) {
-          case Role.Franchisee: {
-            const franchiseId = await this.getID(connection, 'name', role.object, 'franchise');
-            await this.query(connection, `INSERT INTO userRole (userId, role, objectId) VALUES (?, ?, ?)`, [userId, role.role, franchiseId]);
-            break;
-          }
-          default: {
-            await this.query(connection, `INSERT INTO userRole (userId, role, objectId) VALUES (?, ?, ?)`, [userId, role.role, 0]);
-            break;
-          }
-        }
-      }
-      return { ...user, id: userId, password: undefined };
+      return await this.addUserDirect(connection, user);
     } finally {
       connection.end();
     }
+  }
+
+  // Does the work of addUser on a connection the caller owns. initializeDatabase uses it
+  // directly, because addUser waits for initialization to finish and would deadlock there.
+  async addUserDirect(connection, user) {
+    await this.assertEmailAvailable(connection, user.email);
+    const hashedPassword = await bcrypt.hash(user.password, 10);
+
+    const userResult = await this.query(connection, `INSERT INTO user (name, email, password) VALUES (?, ?, ?)`, [user.name, user.email, hashedPassword]).catch(this.emailTakenError);
+    const userId = userResult.insertId;
+    for (const role of user.roles) {
+      switch (role.role) {
+        case Role.Franchisee: {
+          const franchiseId = await this.getID(connection, 'name', role.object, 'franchise');
+          await this.query(connection, `INSERT INTO userRole (userId, role, objectId) VALUES (?, ?, ?)`, [userId, role.role, franchiseId]);
+          break;
+        }
+        default: {
+          await this.query(connection, `INSERT INTO userRole (userId, role, objectId) VALUES (?, ?, ?)`, [userId, role.role, 0]);
+          break;
+        }
+      }
+    }
+    return { ...user, id: userId, password: undefined };
   }
 
   async getUser(email, password) {
@@ -93,6 +100,7 @@ class DB {
         params.push(hashedPassword);
       }
       if (email) {
+        await this.assertEmailAvailable(connection, email, userId);
         fields.push('email=?');
         params.push(email);
       }
@@ -101,7 +109,7 @@ class DB {
         params.push(name);
       }
       if (fields.length > 0) {
-        await this.query(connection, `UPDATE user SET ${fields.join(', ')} WHERE id=?`, [...params, userId]);
+        await this.query(connection, `UPDATE user SET ${fields.join(', ')} WHERE id=?`, [...params, userId]).catch(this.emailTakenError);
       }
       if (password) {
         // A password change ends every existing session, including any held by someone who stole a token.
@@ -387,6 +395,25 @@ class DB {
     }
   }
 
+  // One account per email: login and franchise-admin lookups find users by email,
+  // so a second account with the same email would be unreachable or mistaken for the first.
+  // excludeUserId lets a user "change" their email to the one they already have.
+  async assertEmailAvailable(connection, email, excludeUserId = null) {
+    const rows = await this.query(connection, `SELECT id FROM user WHERE email=? AND id<>?`, [email, excludeUserId ?? 0]);
+    if (rows.length > 0) {
+      throw new StatusCodeError('email already in use', 409);
+    }
+  }
+
+  // Two requests can pass assertEmailAvailable at the same moment; the UNIQUE index catches the
+  // second one. Turn that into the same 409 instead of a raw MySQL error.
+  emailTakenError(err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      throw new StatusCodeError('email already in use', 409);
+    }
+    throw err;
+  }
+
   getOffset(currentPage = 1, listPerPage) {
     return (currentPage - 1) * [listPerPage];
   }
@@ -452,10 +479,15 @@ class DB {
           await connection.query(statement);
         }
         await this.addAuthExpiryColumn(connection);
+        await this.addUniqueEmailIndex(connection);
 
         if (!dbExists) {
           const defaultAdmin = { name: '常用名字', email: 'a@jwt.com', password: 'admin', roles: [{ role: Role.Admin }] };
-          this.addUser(defaultAdmin);
+          // Several processes can start against a new database at once and all try to create
+          // the admin; the first one wins and the email check rejects the rest, which is fine.
+          await this.addUserDirect(connection, defaultAdmin).catch((err) => {
+            if (err.statusCode !== 409) throw err;
+          });
         }
       } finally {
         connection.end();
@@ -476,6 +508,25 @@ class DB {
     if (columns.length === 0) {
       await connection.query(`ALTER TABLE auth ADD COLUMN expiresAt DATETIME NULL, ADD INDEX (userId)`);
     }
+  }
+
+  // CREATE TABLE IF NOT EXISTS leaves an older user table without UNIQUE(email), so add it here.
+  // If the table already holds duplicate emails the index cannot be added: warn and keep running
+  // (assertEmailAvailable still blocks new duplicates) so someone can clean the data up by hand.
+  async addUniqueEmailIndex(connection) {
+    const [indexes] = await connection.execute(
+      `SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'user' AND COLUMN_NAME = 'email' AND NON_UNIQUE = 0`,
+      [config.db.connection.database]
+    );
+    if (indexes.length > 0) {
+      return;
+    }
+    const [duplicates] = await connection.execute(`SELECT email FROM user GROUP BY email HAVING COUNT(*) > 1`);
+    if (duplicates.length > 0) {
+      console.warn(`Cannot add UNIQUE(email) to user: ${duplicates.length} email(s) are used by more than one account. Remove the duplicates and restart.`);
+      return;
+    }
+    await connection.query(`ALTER TABLE user ADD UNIQUE INDEX (email)`);
   }
 
   async checkDatabaseExists(connection) {
