@@ -108,3 +108,40 @@ describe('password rules', () => {
     expect((await login(user.email, user.password)).status).toBe(200);
   });
 });
+
+describe('roles come from the database, not the token', () => {
+  const { DB, Role } = require('../database/database.js');
+
+  async function runSql(sql, params) {
+    const connection = await DB.getConnection();
+    try {
+      await connection.execute(sql, params);
+    } finally {
+      connection.end();
+    }
+  }
+
+  test('removing a role takes effect on the next request, not when the token expires', async () => {
+    const admin = await DB.addUser({ name: 'soon former admin', email: randomName() + '@admin.com', password: 'admin-password', roles: [{ role: Role.Admin }] });
+    const { body } = await login(admin.email, 'admin-password');
+    const asAdmin = () => request(app).get('/api/user').set('Authorization', `Bearer ${body.token}`);
+    expect((await asAdmin()).status).toBe(200);
+
+    await runSql(`UPDATE userRole SET role=? WHERE userId=?`, [Role.Diner, admin.id]);
+
+    // Same token, still unexpired and still claiming "admin" inside it.
+    expect((await asAdmin()).status).toBe(403);
+  });
+
+  test("/me shows the user's current details after an admin changes them", async () => {
+    const user = newUser();
+    const { body } = await register(user);
+    const adminLogin = await DB.addUser({ name: 'renaming admin', email: randomName() + '@admin.com', password: 'admin-password', roles: [{ role: Role.Admin }] });
+    const adminToken = (await login(adminLogin.email, 'admin-password')).body.token;
+    await request(app).put(`/api/user/${body.user.id}`).set('Authorization', `Bearer ${adminToken}`).send({ name: 'renamed by admin' });
+
+    const me = await request(app).get('/api/user/me').set('Authorization', `Bearer ${body.token}`);
+    expect(me.status).toBe(200);
+    expect(me.body).toMatchObject({ id: body.user.id, name: 'renamed by admin', roles: [{ role: 'diner' }] });
+  });
+});

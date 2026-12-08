@@ -7,6 +7,7 @@ let dinerAuthToken;
 let menuItem;
 let franchise;
 let store;
+let adminAuthToken;
 
 beforeAll(async () => {
   diner.email = randomName() + '@test.com';
@@ -14,7 +15,7 @@ beforeAll(async () => {
   dinerAuthToken = registerRes.body.token;
 
   // The test database starts empty, so set up a menu item, franchise, and store as an admin.
-  const adminAuthToken = await loginAsNewAdmin();
+  adminAuthToken = await loginAsNewAdmin();
 
   const newMenuItem = { title: randomName(), description: 'A test pizza', image: 'pizza1.png', price: 0.05 };
   const menuRes = await request(app).put('/api/order/menu').set('Authorization', `Bearer ${adminAuthToken}`).send(newMenuItem);
@@ -75,4 +76,62 @@ test('create an order when the factory cannot be reached', async () => {
 test('create an order without logging in', async () => {
   const orderRes = await request(app).post('/api/order').send(newOrder());
   expect(orderRes.status).toBe(401);
+});
+
+describe('order validation', () => {
+  function placeOrder(order) {
+    return request(app).post('/api/order').set('Authorization', `Bearer ${dinerAuthToken}`).send(order);
+  }
+
+  test("a store from a different franchise is rejected and the factory isn't called", async () => {
+    const otherFranchise = (await request(app).post('/api/franchise').set('Authorization', `Bearer ${adminAuthToken}`).send({ name: randomName(), admins: [] })).body;
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    const res = await placeOrder({ ...newOrder(), franchiseId: otherFranchise.id });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ message: 'unknown store' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test('a store that does not exist is rejected', async () => {
+    const res = await placeOrder({ ...newOrder(), storeId: 999999999 });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ message: 'unknown store' });
+  });
+
+  test.each([['missing', undefined], ['text', 'abc'], ['negative', -1], ['fraction', 1.5], ['object', { id: 1 }]])('a %s storeId is rejected', async (_, storeId) => {
+    const res = await placeOrder({ ...newOrder(), storeId });
+    expect(res.status).toBe(400);
+  });
+
+  test('ids sent as numeric strings, like the frontend does, are accepted', async () => {
+    mockFactory(true, { reportUrl: 'http://factory/report', jwt: 'factory-jwt' });
+    const res = await placeOrder({ ...newOrder(), franchiseId: String(franchise.id), storeId: String(store.id) });
+    expect(res.status).toBe(200);
+    expect(res.body.order).toMatchObject({ franchiseId: franchise.id, storeId: store.id });
+  });
+
+  test('the same pizza twice is two items', async () => {
+    mockFactory(true, { reportUrl: 'http://factory/report', jwt: 'factory-jwt' });
+    const item = newOrder().items[0];
+    const res = await placeOrder({ ...newOrder(), items: [item, item] });
+    expect(res.status).toBe(200);
+    expect(res.body.order.items).toHaveLength(2);
+  });
+
+  test('an order of 20 items is allowed but 21 is too many', async () => {
+    mockFactory(true, { reportUrl: 'http://factory/report', jwt: 'factory-jwt' });
+    const item = newOrder().items[0];
+    expect((await placeOrder({ ...newOrder(), items: Array(20).fill(item) })).status).toBe(200);
+
+    const res = await placeOrder({ ...newOrder(), items: Array(21).fill(item) });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ message: 'an order can have at most 20 items' });
+  });
+
+  test('an unknown menu item is rejected', async () => {
+    const res = await placeOrder({ ...newOrder(), items: [{ menuId: 999999999 }] });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ message: 'unknown menu item' });
+  });
 });

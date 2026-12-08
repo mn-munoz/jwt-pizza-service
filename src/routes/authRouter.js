@@ -63,9 +63,14 @@ async function setAuthUser(req, res, next) {
   const token = readAuthToken(req);
   if (token) {
     try {
-      if (await DB.isLoggedIn(token)) {
-        // Check the database to make sure the token is valid.
-        req.user = jwt.verify(token, config.jwtSecret);
+      // The token only proves who the caller is. Checking its signature first means a forged
+      // or garbage token is rejected without a database trip.
+      const claims = jwt.verify(token, config.jwtSecret);
+      // What they may do (roles), and their current name and email, come from the database,
+      // which also confirms the session was not logged out or revoked.
+      const user = await DB.getSessionUser(token, claims.id);
+      if (user) {
+        req.user = user;
         req.user.isRole = (role) => !!req.user.roles.find((r) => r.role === role);
         metrics.userSeen(req.user.id);
       }

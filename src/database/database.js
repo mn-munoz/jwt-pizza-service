@@ -10,6 +10,15 @@ const logger = require('../logger.js');
 // against it when the email has no account, so both cases take the same time and nothing matches.
 const TIMING_DUMMY_HASH = '$2b$10$zagcQlbqjpOdFIx6vvQvreLx.80bf8XHsgGwTfXaGV7Hy03SeRP4a';
 
+// Largest number of pizzas allowed in one order.
+const MAX_ORDER_ITEMS = 20;
+
+// A positive whole-number id, given as a number or a numeric string; otherwise null.
+function toId(value) {
+  if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 class DB {
   constructor() {
     this.initialized = this.initializeDatabase();
@@ -212,13 +221,25 @@ class DB {
     }
   }
 
-  async isLoggedIn(token) {
+  // Returns the user behind a still-valid session, as the database has them right now, or null.
+  // Roles, name and email come from the tables, not the token, so a role that is removed
+  // stops working on the very next request instead of when the token expires.
+  async getSessionUser(token, userId) {
     token = this.getTokenSignature(token);
     const connection = await this.getConnection();
     try {
       // A session with no expiry (created before expiry existed) or a past expiry is not valid.
       const authResult = await this.query(connection, `SELECT userId FROM auth WHERE token=? AND expiresAt > NOW()`, [token]);
-      return authResult.length > 0;
+      if (authResult.length === 0 || authResult[0].userId !== userId) {
+        return null;
+      }
+      const userResult = await this.query(connection, `SELECT id, name, email FROM user WHERE id=?`, [userId]);
+      if (userResult.length === 0) {
+        return null;
+      }
+      const roleResult = await this.query(connection, `SELECT role, objectId FROM userRole WHERE userId=?`, [userId]);
+      const roles = roleResult.map((r) => ({ objectId: r.objectId || undefined, role: r.role }));
+      return { ...userResult[0], roles };
     } finally {
       connection.end();
     }
@@ -253,27 +274,57 @@ class DB {
     if (!order || !Array.isArray(order.items) || order.items.length === 0) {
       throw new StatusCodeError('order must contain at least one item', 400);
     }
+    // Each order is saved row by row and sent to the factory, so a huge one ties up the server.
+    if (order.items.length > MAX_ORDER_ITEMS) {
+      throw new StatusCodeError(`an order can have at most ${MAX_ORDER_ITEMS} items`, 400);
+    }
+    // The frontend sends ids from a <select>, so accept "3" as well as 3, but nothing else.
+    const franchiseId = toId(order.franchiseId);
+    const storeId = toId(order.storeId);
+    if (franchiseId === null || storeId === null) {
+      throw new StatusCodeError('unknown store', 400);
+    }
+    const menuIds = order.items.map((item) => toId(item?.menuId));
+    if (menuIds.includes(null)) {
+      throw new StatusCodeError('unknown menu item', 400);
+    }
 
     const connection = await this.getConnection();
     try {
-      // Never trust the price or description the client sends: take both from the menu table.
-      // Look every item up before inserting anything so a bad menuId cannot leave a partial order.
-      const items = [];
-      for (const item of order.items) {
-        const menuRows = await this.query(connection, `SELECT id, title, price FROM menu WHERE id=?`, [item?.menuId ?? null]);
-        if (menuRows.length === 0) {
-          throw new StatusCodeError('unknown menu item', 400);
-        }
-        const menuItem = menuRows[0];
-        items.push({ menuId: menuItem.id, description: menuItem.title, price: menuItem.price });
+      // The store must exist and belong to the franchise named, or the order would count
+      // toward the revenue of a store (or franchise) it was never placed at.
+      const storeRows = await this.query(connection, `SELECT id FROM store WHERE id=? AND franchiseId=?`, [storeId, franchiseId]);
+      if (storeRows.length === 0) {
+        throw new StatusCodeError('unknown store', 400);
       }
 
-      const orderResult = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, order.franchiseId, order.storeId]);
-      const orderId = orderResult.insertId;
-      for (const item of items) {
-        await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [orderId, item.menuId, item.description, item.price]);
+      // Never trust the price or description the client sends: take both from the menu table.
+      // One query for all items, and every item is checked before anything is inserted.
+      const uniqueMenuIds = [...new Set(menuIds)];
+      const menuRows = await this.query(connection, `SELECT id, title, price FROM menu WHERE id IN (${uniqueMenuIds.map(() => '?').join(',')})`, uniqueMenuIds);
+      const menuById = new Map(menuRows.map((row) => [row.id, row]));
+      if (menuById.size !== uniqueMenuIds.length) {
+        throw new StatusCodeError('unknown menu item', 400);
       }
-      return { franchiseId: order.franchiseId, storeId: order.storeId, items, id: orderId };
+      const items = menuIds.map((id) => {
+        const menuItem = menuById.get(id);
+        return { menuId: menuItem.id, description: menuItem.title, price: menuItem.price };
+      });
+
+      // All or nothing: a failure partway through must not leave an order with missing items.
+      await connection.beginTransaction();
+      try {
+        const orderResult = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, franchiseId, storeId]);
+        const orderId = orderResult.insertId;
+        for (const item of items) {
+          await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [orderId, item.menuId, item.description, item.price]);
+        }
+        await connection.commit();
+        return { franchiseId, storeId, items, id: orderId };
+      } catch (err) {
+        await connection.rollback();
+        throw err;
+      }
     } finally {
       connection.end();
     }
