@@ -119,3 +119,14 @@ describe('error responses do not leak internals', () => {
     expect(res.body).toEqual({ message: 'unknown user' });
   });
 });
+
+test('the public docs list endpoints but no infrastructure details', async () => {
+  const res = await request(app).get('/api/docs');
+  expect(res.status).toBe(200);
+  expect(res.body.endpoints.length).toBeGreaterThan(0);
+  expect(res.body.config).toBeUndefined();
+  const config = require('../config.js');
+  const text = JSON.stringify(res.body);
+  expect(text).not.toContain(config.db.connection.host);
+  expect(text).not.toContain(config.factory.url);
+});

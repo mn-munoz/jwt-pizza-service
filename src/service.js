@@ -34,11 +34,12 @@ apiRouter.use('/user', userRouter);
 apiRouter.use('/order', orderRouter);
 apiRouter.use('/franchise', franchiseRouter);
 
+// Public API reference. It used to include the factory URL and database host "for debugging",
+// but that's internal infrastructure anyone could read, so it lists only the endpoints.
 apiRouter.use('/docs', (req, res) => {
   res.json({
     version: version.version,
     endpoints: [...authRouter.docs, ...userRouter.docs, ...orderRouter.docs, ...franchiseRouter.docs],
-    config: { factory: config.factory.url, db: config.db.connection.host },
   });
 });
 
