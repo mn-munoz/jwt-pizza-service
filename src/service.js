@@ -7,6 +7,7 @@ const version = require('./version.json');
 const config = require('./config.js');
 const metrics = require('./metrics.js');
 const logger = require('./logger.js');
+const { StatusCodeError } = require('./endpointHelper.js');
 
 const app = express();
 app.use(express.json());
@@ -50,9 +51,14 @@ app.use('*', (req, res) => {
 });
 
 // Default error handler for all exceptions and errors.
+// The full error (with stack) goes only to the log. The client sees a message only when
+// we wrote it on purpose (StatusCodeError) or it is a safe client error (e.g. bad JSON).
+// Anything else, such as MySQL or fetch errors, could reveal internals, so it gets a generic 500.
 app.use((err, req, res, next) => {
   logger.unhandledErrorLogger(err);
-  res.status(err.statusCode ?? 500).json({ message: err.message, stack: err.stack });
+  const statusCode = err.statusCode ?? err.status ?? 500;
+  const safeToShow = err instanceof StatusCodeError || (err.expose && statusCode < 500);
+  res.status(statusCode).json({ message: safeToShow ? err.message : 'internal server error' });
   next();
 });
 

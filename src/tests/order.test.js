@@ -68,7 +68,8 @@ test('create an order when the factory cannot be reached', async () => {
 
   const orderRes = await request(app).post('/api/order').set('Authorization', `Bearer ${dinerAuthToken}`).send(newOrder());
   expect(orderRes.status).toBe(500);
-  expect(orderRes.body.message).toBe('fetch failed');
+  // The raw error stays in the log; the client gets a generic message and no stack trace.
+  expect(orderRes.body).toEqual({ message: 'internal server error' });
 });
 
 test('create an order without logging in', async () => {

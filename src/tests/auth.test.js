@@ -98,3 +98,24 @@ describe('session expiry and revocation', () => {
     expect((await me(user.token)).status).toBe(200);
   });
 });
+
+describe('error responses do not leak internals', () => {
+  test('a database error returns a generic 500 with no stack trace', async () => {
+    // The name column is VARCHAR(255), so MySQL rejects this with "Data too long for column 'name'".
+    const res = await request(app).post('/api/auth').send({ name: 'x'.repeat(300), email: randomName() + '@test.com', password: 'a' });
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ message: 'internal server error' });
+  });
+
+  test('malformed JSON is a 400 without a stack trace', async () => {
+    const res = await request(app).put('/api/auth').set('Content-Type', 'application/json').send('{"email":');
+    expect(res.status).toBe(400);
+    expect(res.body.stack).toBeUndefined();
+  });
+
+  test('our own error messages still reach the client', async () => {
+    const res = await request(app).put('/api/auth').send({ email: randomName() + '@test.com', password: 'nope' });
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ message: 'unknown user' });
+  });
+});
