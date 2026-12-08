@@ -5,11 +5,34 @@ const config = require('../config.js');
 const { asyncHandler } = require('../endpointHelper.js');
 const { DB, Role } = require('../database/database.js');
 const metrics = require('../metrics.js');
+const { RateLimiter, tooManyRequests } = require('../rateLimiter.js');
 
 const authRouter = express.Router();
 
 // How long a login stays valid. A stolen token stops working after this, even if the user never logs out.
 const authTokenTtlSeconds = config.authTokenTtlSeconds ?? 60 * 60;
+
+// Brute-force protection. Tests register and log in hundreds of times from one address,
+// so under Jest the limits are loose; the rate-limit tests tighten them on purpose.
+const isTest = process.env.NODE_ENV === 'test';
+const MINUTE = 60 * 1000;
+const limiters = {
+  // New accounts per client address.
+  register: new RateLimiter({ windowMs: 60 * MINUTE, max: isTest ? 10000 : 10 }),
+  // Failed logins per client address: stops one client guessing across many accounts.
+  loginByIp: new RateLimiter({ windowMs: 15 * MINUTE, max: isTest ? 10000 : 20 }),
+  // Failed logins per email: stops guessing one account's password, even from many addresses.
+  loginByEmail: new RateLimiter({ windowMs: 15 * MINUTE, max: isTest ? 10000 : 5 }),
+};
+
+// bcrypt only uses the first 72 bytes of a password, so anything longer would be silently cut.
+const MAX_PASSWORD_BYTES = 72;
+function passwordProblem(password) {
+  if (Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES) {
+    return `password must be at most ${MAX_PASSWORD_BYTES} bytes`;
+  }
+  return null;
+}
 
 authRouter.docs = [
   {
@@ -69,6 +92,16 @@ authRouter.post(
     if (typeof name !== 'string' || !name || typeof email !== 'string' || !email || typeof password !== 'string' || !password) {
       return res.status(400).json({ message: 'name, email, and password are required' });
     }
+    const problem = passwordProblem(password);
+    if (problem) {
+      return res.status(400).json({ message: problem });
+    }
+    // Every attempt counts, including ones rejected for a taken email, so the 409
+    // cannot be used to check a long list of emails quickly.
+    if (limiters.register.isLimited(req.ip)) {
+      return tooManyRequests(res, limiters.register, req.ip);
+    }
+    limiters.register.hit(req.ip);
     const user = await DB.addUser({ name, email, password, roles: [{ role: Role.Diner }] });
     const auth = await setAuth(user);
     metrics.userSeen(user.id);
@@ -85,13 +118,30 @@ authRouter.put(
       metrics.authAttempt(false);
       return res.status(400).json({ message: 'email and password are required' });
     }
+    // Checked before touching the database, so a blocked client costs no bcrypt work.
+    const emailKey = email.toLowerCase();
+    if (limiters.loginByIp.isLimited(req.ip)) {
+      metrics.authAttempt(false);
+      return tooManyRequests(res, limiters.loginByIp, req.ip);
+    }
+    if (limiters.loginByEmail.isLimited(emailKey)) {
+      metrics.authAttempt(false);
+      return tooManyRequests(res, limiters.loginByEmail, emailKey);
+    }
     let user;
     try {
       user = await DB.getUser(email, password);
     } catch (err) {
       metrics.authAttempt(false);
+      if (err.statusCode === 404) {
+        limiters.loginByIp.hit(req.ip);
+        limiters.loginByEmail.hit(emailKey);
+      }
       throw err; // keep the original 404 response
     }
+    // The owner got in, so earlier wrong guesses on this account no longer matter.
+    // The per-address count is not reset: an attacker could log into their own account to clear it.
+    limiters.loginByEmail.reset(emailKey);
     metrics.authAttempt(true);
     metrics.userSeen(user.id);
     const auth = await setAuth(user);
@@ -133,4 +183,4 @@ function readAuthToken(req) {
   return null;
 }
 
-module.exports = { authRouter, setAuthUser, setAuth };
+module.exports = { authRouter, setAuthUser, setAuth, passwordProblem, limiters };

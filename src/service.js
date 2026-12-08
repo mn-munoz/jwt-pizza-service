@@ -10,6 +10,11 @@ const logger = require('./logger.js');
 const { StatusCodeError } = require('./endpointHelper.js');
 
 const app = express();
+// In production requests arrive through the AWS load balancer, so without this every request
+// would look like it came from the balancer and share one rate limit. 1 = trust exactly one
+// proxy hop: req.ip is the address the balancer saw, and a client can't fake it by sending its
+// own X-Forwarded-For. Set config.trustProxy to false if the service is ever exposed directly.
+app.set('trust proxy', config.trustProxy ?? 1);
 app.use(express.json());
 app.use(metrics.requestTracker);
 app.use(logger.httpLogger);

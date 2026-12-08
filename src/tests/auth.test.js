@@ -2,7 +2,7 @@ const request = require('supertest');
 const app = require('../service');
 const { randomName, loginAsNewAdmin } = require('./testUtils.js');
 
-const testUser = { name: 'pizza diner', email: 'reg@test.com', password: 'a' };
+const testUser = { name: 'pizza diner', email: 'reg@test.com', password: 'diner-password' };
 let testUserAuthToken;
 const menuItem = { title: 'Crusty', description: 'A dry mouthed favorite', image: 'pizza4.png', price: 0.0028 };
 
@@ -39,7 +39,7 @@ describe('session expiry and revocation', () => {
   const { DB } = require('../database/database.js');
 
   async function registerUser() {
-    const user = { name: 'session tester', email: randomName() + '@test.com', password: 'original' };
+    const user = { name: 'session tester', email: randomName() + '@test.com', password: 'original-password' };
     const res = await request(app).post('/api/auth').send(user);
     return { ...user, id: res.body.user.id, token: res.body.token };
   }
@@ -80,7 +80,7 @@ describe('session expiry and revocation', () => {
     const updateRes = await request(app)
       .put(`/api/user/${user.id}`)
       .set('Authorization', `Bearer ${user.token}`)
-      .send({ password: 'changed' });
+      .send({ password: 'changed-password' });
     expect(updateRes.status).toBe(200);
 
     expect((await me(user.token)).status).toBe(401);
@@ -102,7 +102,7 @@ describe('session expiry and revocation', () => {
 describe('error responses do not leak internals', () => {
   test('a database error returns a generic 500 with no stack trace', async () => {
     // The name column is VARCHAR(255), so MySQL rejects this with "Data too long for column 'name'".
-    const res = await request(app).post('/api/auth').send({ name: 'x'.repeat(300), email: randomName() + '@test.com', password: 'a' });
+    const res = await request(app).post('/api/auth').send({ name: 'x'.repeat(300), email: randomName() + '@test.com', password: 'diner-password' });
     expect(res.status).toBe(500);
     expect(res.body).toEqual({ message: 'internal server error' });
   });
@@ -114,7 +114,7 @@ describe('error responses do not leak internals', () => {
   });
 
   test('our own error messages still reach the client', async () => {
-    const res = await request(app).put('/api/auth').send({ email: randomName() + '@test.com', password: 'nope' });
+    const res = await request(app).put('/api/auth').send({ email: randomName() + '@test.com', password: 'wrong-password' });
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ message: 'unknown user' });
   });

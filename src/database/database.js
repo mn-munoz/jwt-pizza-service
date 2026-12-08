@@ -5,6 +5,11 @@ const { StatusCodeError } = require('../endpointHelper.js');
 const { Role } = require('../model/model.js');
 const dbModel = require('./dbModel.js');
 const logger = require('../logger.js');
+
+// A bcrypt hash (cost 10, same as real passwords) of a random value nobody knows. Login compares
+// against it when the email has no account, so both cases take the same time and nothing matches.
+const TIMING_DUMMY_HASH = '$2b$10$zagcQlbqjpOdFIx6vvQvreLx.80bf8XHsgGwTfXaGV7Hy03SeRP4a';
+
 class DB {
   constructor() {
     this.initialized = this.initializeDatabase();
@@ -74,7 +79,10 @@ class DB {
     try {
       const userResult = await this.query(connection, `SELECT * FROM user WHERE email=?`, [email]);
       const user = userResult[0];
-      if (!user || !user.password || !(await bcrypt.compare(password, user.password))) {
+      // Always run one bcrypt compare, even for an email with no account. Skipping it made
+      // unknown emails answer much faster, which told an attacker which emails are registered.
+      const passwordMatches = await bcrypt.compare(password, user?.password || TIMING_DUMMY_HASH);
+      if (!user || !user.password || !passwordMatches) {
         throw new StatusCodeError('unknown user', 404);
       }
 

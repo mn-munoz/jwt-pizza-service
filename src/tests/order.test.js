@@ -2,7 +2,7 @@ const request = require('supertest');
 const app = require('../service');
 const { randomName, loginAsNewAdmin } = require('./testUtils.js');
 
-const diner = { name: 'pizza diner', email: 'd@test.com', password: 'a' };
+const diner = { name: 'pizza diner', email: 'd@test.com', password: 'diner-password' };
 let dinerAuthToken;
 let menuItem;
 let franchise;

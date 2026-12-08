@@ -1,7 +1,7 @@
 const express = require("express");
 const { asyncHandler } = require("../endpointHelper.js");
 const { DB, Role } = require("../database/database.js");
-const { authRouter, setAuth } = require("./authRouter.js");
+const { authRouter, setAuth, passwordProblem } = require("./authRouter.js");
 
 const userRouter = express.Router();
 
@@ -109,6 +109,12 @@ userRouter.put(
     const user = req.user;
     if (user.id !== userId && !user.isRole(Role.Admin)) {
       return res.status(403).json({ message: "unauthorized" });
+    }
+    if (password !== undefined && password !== null && password !== '') {
+      const problem = typeof password === 'string' ? passwordProblem(password) : 'password must be a string';
+      if (problem) {
+        return res.status(400).json({ message: problem });
+      }
     }
 
     const updatedUser = await DB.updateUser(userId, name, email, password);
